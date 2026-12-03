@@ -114,7 +114,7 @@ export default function CalculatorsScreen() {
                 squareText={<Icon as={LayoutDashboard} className="size-5" color={isDarkColorScheme ? 'white' : 'black'} />}
                 squareColor=""
                 title="Dashboard"
-                desc="GPA projection, bell schedule, goals and to-dos"
+                desc="Bell schedule, missing work and to-dos"
                 onPress={() => router.push('/insights/overview' as any)}
               />
               <ListItem

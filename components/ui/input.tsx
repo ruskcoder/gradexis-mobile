@@ -1,11 +1,12 @@
 import { cn } from '@/lib/utils';
-import { Platform, TextInput, useColorScheme } from 'react-native';
+import { Platform, TextInput } from 'react-native';
+import { useColorScheme } from '@/lib/useColorScheme';
 
 function Input({
   className,
   ...props
 }: React.ComponentProps<typeof TextInput> & React.RefAttributes<TextInput>) {
-  const colorScheme = useColorScheme();
+  const { colorScheme } = useColorScheme();
 
   const placeholderColor = colorScheme === 'dark' ? '#b4b0ae' : '#8d8b89';
 

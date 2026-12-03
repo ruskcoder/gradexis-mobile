@@ -49,14 +49,31 @@ export function buildBackup(user: User): string {
 
 type History = User['gradesStore']['history'];
 
-/** Union two per-course snapshot histories, deduped by timestamp. */
+/** True for a plain object — `typeof null` is also 'object', and an array isn't one. */
+function isPlainObject(v: any): boolean {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+/**
+ * Union two per-course snapshot histories, deduped by timestamp.
+ *
+ * A backup file is untrusted input — it can be hand-edited or truncated — so
+ * every level is shape-checked before it is walked. Anything malformed is
+ * skipped rather than merged in as junk (or thrown on).
+ */
 function mergeHistory(current: History = {}, incoming: History = {}): History {
-  const out: History = { ...current };
+  const out: History = isPlainObject(current) ? { ...current } : {};
+  if (!isPlainObject(incoming)) return out;
   for (const term of Object.keys(incoming)) {
-    out[term] = { ...(out[term] || {}) };
-    for (const course of Object.keys(incoming[term] || {})) {
+    const incomingTerm: any = (incoming as any)[term];
+    if (!isPlainObject(incomingTerm)) continue;
+    out[term] = isPlainObject(out[term]) ? { ...out[term] } : {};
+    for (const course of Object.keys(incomingTerm)) {
+      const mine = Array.isArray(out[term][course]) ? out[term][course] : [];
+      const theirs = Array.isArray(incomingTerm[course]) ? incomingTerm[course] : [];
       const byTime = new Map<number, any>();
-      for (const e of [...(out[term][course] || []), ...(incoming[term][course] || [])]) {
+      for (const e of [...mine, ...theirs]) {
+        if (!isPlainObject(e) || typeof e.loadedAt !== 'number') continue;
         byTime.set(e.loadedAt, e);
       }
       out[term][course] = [...byTime.values()].sort((a, b) => a.loadedAt - b.loadedAt);
@@ -73,7 +90,9 @@ export function restoreBackup(text: string): string {
   } catch {
     throw new Error('That text is not a valid backup.');
   }
-  if (payload?.format !== FORMAT || typeof payload.data !== 'object') {
+  // `typeof null === 'object'`, so a `"data": null` payload used to pass this
+  // check and then throw on the first property read.
+  if (payload?.format !== FORMAT || !isPlainObject(payload.data)) {
     throw new Error('That text is not a valid backup.');
   }
   const { changeUserData, currentUser } = useStore.getState();
@@ -85,13 +104,23 @@ export function restoreBackup(text: string): string {
     const value = payload.data[k];
     if (value === undefined) continue;
     if (k === 'gradesStore') {
+      // A hand-edited backup can carry anything here; only merge a real object.
+      if (!isPlainObject(value)) continue;
       const cur = user.gradesStore;
       changeUserData('gradesStore', {
         ...cur,
         ...value,
-        initialTerm: cur.initialTerm || value.initialTerm,
-        termList: cur.termList?.length ? cur.termList : value.termList,
+        initialTerm: cur.initialTerm || value.initialTerm || '',
+        termList: cur.termList?.length
+          ? cur.termList
+          : Array.isArray(value.termList)
+            ? value.termList
+            : [],
         history: mergeHistory(cur.history, value.history),
+        // Describes this device's own last load; a backup's could be out of step
+        // with the term list kept above.
+        lastClasses: cur.lastClasses,
+        lastLoadedAt: cur.lastLoadedAt,
       });
     } else {
       changeUserData(k, value);

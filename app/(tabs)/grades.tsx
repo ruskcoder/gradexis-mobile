@@ -9,14 +9,14 @@ import { Text } from '@/components/ui/text';
 import { useAppSettings } from '@/lib/app-settings';
 import { applyCourseOrder, getCourseOrder, setCourseOrder } from '@/lib/course-order-storage';
 import { getClasses } from '@/lib/grades-api';
-import { getInitialTerm, getLatestGradesLoad, getTermList, getTermTree, getHasSubterms, hasStorageData, reconstructAllInOneClassesFromHistory } from '@/lib/grades-store';
+import { getInitialTerm, getStoredGradesView, isStoredAllInOne, getTermList, getTermTree, reconstructAllInOneClassesFromHistory } from '@/lib/grades-store';
 import { useCurrentUser, useStore } from '@/lib/store';
 import { TOOL_TITLES } from '@/lib/tool-types';
 import { useLatchedValue } from '@/lib/use-latched-value';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { ChevronLeft, RefreshCw } from 'lucide-react-native';
 import * as React from 'react';
-import { BackHandler, InteractionManager, ScrollView, View } from 'react-native';
+import { BackHandler, InteractionManager, Platform, ScrollView, View } from 'react-native';
 import Animated, {
   Easing,
   Keyframe,
@@ -44,6 +44,19 @@ interface Course {
   averages?: Record<string, number>;
   categories?: Record<string, any>;
   scores?: any[];
+}
+
+/**
+ * Whether a portal reported a grade for this column at all.
+ *
+ * Deliberately NOT a numeric test: some districts report letter or credit
+ * averages ("A", "P"), and a truthiness/`isNaN` check treated those — and a
+ * legitimate 0 — as "no grade", which made the class unopenable.
+ */
+function hasReportedAverage(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  const text = String(value).trim();
+  return text !== '' && text !== '···';
 }
 
 const dateFormatter = new Intl.DateTimeFormat('en-US', {
@@ -310,7 +323,7 @@ function GradesTermPage({
                 progress block as one unit instead of popping away first. Only
                 interactive while genuinely loading; during the done/fade-out tail
                 it's along for the fade only. */}
-            <View pointerEvents={dataStillLoading ? 'auto' : 'none'}>
+            <View pointerEvents={dataStillLoading ? 'box-none' : 'none'}>
               <Button variant="outline" size="sm" onPress={onLoadFromStorage} disabled={!canLoadFromStorage}>
                 <Text>Load from Storage</Text>
               </Button>
@@ -649,7 +662,12 @@ export default function Screen() {
               raw.forEach((course) => {
                 chunk.termList.forEach((t: string) => {
                   const avg = course.averages?.[t];
-                  if (avg !== undefined && avg !== ('' as any) && !isNaN(avg as number)) {
+                  // Key presence, not truthiness: an in-session but ungraded
+                  // term keeps an empty-string entry and must still list the
+                  // class (as "···"), while a term the class isn't in at all
+                  // has no key. This also stops letter averages ("A", "P")
+                  // from being dropped, which an isNaN test used to do.
+                  if (course.averages && t in course.averages) {
                     perTerm[t].push({ ...course, average: avg });
                   }
                 });
@@ -678,7 +696,9 @@ export default function Screen() {
             }));
             scheduleDoneHold('initial');
             // Fresh network data supersedes any earlier "loaded from storage" state.
-            setStorageModeByTerm((prev) => ({ ...prev, [chunk.term]: false }));
+            setStorageModeByTerm((prev) =>
+              format === 'terms' ? {} : { ...prev, [chunk.term]: false }
+            );
           } else if (term) {
             setClassesByTerm((prev) => ({ ...prev, [term]: chunk.classes }));
             setLoadingTerms((prev) => ({ ...prev, [term]: false }));
@@ -726,6 +746,8 @@ export default function Screen() {
     // Reset the drill-down to the freshly-selected top tab (a letter group
     // drills into one of its columns, since the group itself has no grade).
     setSelectedPath(pathForTab(termTree, term, apiTermRef.current));
+    // All-in-one portals already hold every term's grades — just switch labels.
+    if (dataFormat === 'terms' && rawTermClasses.length) return;
     if (classesByTerm[term] || loadingTerms[term]) return;
     fetchClasses(term);
   };
@@ -744,7 +766,7 @@ export default function Screen() {
     const isInitialLoad = !term && !!loadingTerms.initial;
     const termToLoad = term ?? (isInitialLoad ? getInitialTerm() : currentTerm);
     if (!termToLoad) return;
-    const latestLoad = getLatestGradesLoad(termToLoad);
+    const latestLoad = getStoredGradesView(termToLoad);
     if (!latestLoad) return;
     // Silence the in-flight fetch this button is short-circuiting, so its
     // remaining progress ticks / success can't re-show the loading UI on top of
@@ -758,12 +780,9 @@ export default function Screen() {
     // its fade late). So mark the order resolved NOW so `isLoading` isn't pinned
     // on `!courseOrderLoaded`, and fetch the real saved order in the background;
     // the list just re-orders (animated) when it arrives instead of blocking.
-    if (!courseOrderLoadedTerms[termToLoad]) {
-      setCourseOrderLoadedTerms((prev) => ({ ...prev, [termToLoad]: true }));
-      getCourseOrder(termToLoad).then((order) => {
-        setCourseOrderByTerm((prev) => ({ ...prev, [termToLoad]: order }));
-      });
-    }
+    // The top tab shown: a cascade's root, while `termToLoad` may be its leaf. All
+    // per-tab UI state below is keyed by it.
+    let tab = termToLoad;
     if (isInitialLoad) {
       // Rebuild the cascade from storage: prefer the live forest, else the
       // persisted `termTree` (so nested subtabs survive an offline load), only
@@ -778,26 +797,38 @@ export default function Screen() {
       setTerms(forest.map((n) => n.label));
       const path = pathToLabel(forest, termToLoad);
       const defaultPath = path.length ? path : [termToLoad];
-      setCurrentTerm(defaultPath[0]);
+      tab = defaultPath[0];
+      apiTermRef.current = apiTermRef.current ?? termToLoad;
+      setCurrentTerm(tab);
       setSelectedPath(defaultPath);
       // All-in-one portals resolve grades from a per-class `averages` dict read
       // by the selected column label; rebuild that from history so the cascading
       // subtabs render offline just like a live payload.
-      if (getHasSubterms() || storedTree.length) {
+      if (isStoredAllInOne()) {
         setDataFormat('terms');
         setRawTermClasses(reconstructAllInOneClassesFromHistory());
+      } else {
+        // Per-term portals (HAC) read `classesByTerm`, but only once the format
+        // is known — left null, every class was filtered out.
+        setDataFormat('scores');
       }
+    }
+    if (!courseOrderLoadedTerms[tab]) {
+      setCourseOrderLoadedTerms((prev) => ({ ...prev, [tab]: true }));
+      getCourseOrder(tab).then((order) => {
+        setCourseOrderByTerm((prev) => ({ ...prev, [tab]: order }));
+      });
     }
     setClassesByTerm((prev) => ({ ...prev, [termToLoad]: latestLoad.classes }));
     // Deliberately DON'T touch `progressByTerm` here: the overlay should fade
     // out showing whatever it currently reads (frozen via its own
     // `lastProgressRef`), not jump to "100% / Done!" the instant the button is
     // pressed. It just dissolves on the spot as the grades take over.
-    setLoadingTerms((prev) => ({ ...prev, initial: false, [termToLoad]: false }));
-    setStorageModeByTerm((prev) => ({ ...prev, [termToLoad]: true }));
-    setStorageLoadPulseByTerm((prev) => ({ ...prev, [termToLoad]: (prev[termToLoad] ?? 0) + 1 }));
-    setLastLoadedByTerm((prev) => ({ ...prev, [termToLoad]: latestLoad.loadedAt }));
-    setErrorByTerm((prev) => ({ ...prev, [termToLoad]: null }));
+    setLoadingTerms((prev) => ({ ...prev, initial: false, [tab]: false }));
+    setStorageModeByTerm((prev) => ({ ...prev, [tab]: true }));
+    setStorageLoadPulseByTerm((prev) => ({ ...prev, [tab]: (prev[tab] ?? 0) + 1 }));
+    setLastLoadedByTerm((prev) => ({ ...prev, [tab]: latestLoad.loadedAt }));
+    setErrorByTerm((prev) => ({ ...prev, [tab]: null }));
     // This bypasses `fetchClasses`, so nothing would otherwise ever clear the
     // "100%/Done!" hold it normally schedules — `doneHoldElapsed` for this key
     // could still be sitting at `false` from whatever fetch was in flight when
@@ -805,7 +836,7 @@ export default function Screen() {
     // button itself would vanish since it's gated on the real loading state,
     // but the loading screen never went away). Storage data is available
     // instantly, so there's no hold to show — mark it satisfied directly.
-    setDoneHoldElapsed((prev) => ({ ...prev, initial: true, [termToLoad]: true }));
+    setDoneHoldElapsed((prev) => ({ ...prev, initial: true, [tab]: true }));
   };
 
   // Filters + orders a term's classes for display. `term` is the top tab (used
@@ -820,8 +851,8 @@ export default function Screen() {
       else {
         filtered = rawTermClasses
           .filter((course) => {
-            const v = course.averages?.[label];
-            return v !== undefined && v !== ('' as any) && !isNaN(v as number);
+            // Key presence, not truthiness — see the note in fetchClasses.
+            return !!course.averages && label in course.averages;
           })
           .map((course) => ({ ...course, average: course.averages![label] }));
       }
@@ -874,14 +905,21 @@ export default function Screen() {
 
   const handleRefresh = () => {
     useStore.getState().clearCache();
-    if (currentTerm) fetchClasses(currentTerm);
-    else fetchClasses(null, true);
+    // All-in-one portals (Skyward/PowerSchool) serve every column's average in
+    // ONE payload, which `getOrderedClassesForTerm` reads out of
+    // `rawTermClasses`. A per-term re-fetch only writes `classesByTerm`, which
+    // that path ignores — so Refresh appeared to do nothing at all. Re-run the
+    // initial load instead, which is what actually refreshes those portals.
+    if (dataFormat === 'terms' || !currentTerm) fetchClasses(null, true);
+    else fetchClasses(currentTerm);
   };
 
   // `term` is the top tab; `label` is the deepest selected column of its cascade
   // (what the grade shown belongs to, and what detail should be fetched for).
   const openCourse = (term: string, label: string, course: Course) => {
-    if (!course.average) return;
+    // `!course.average` also refused a legitimate 0 average (and any letter
+    // average), so those classes could not be opened at all.
+    if (!hasReportedAverage(course.average)) return;
     // Opening a class marks its change badges as seen.
     useStore.getState().dismissGradeChange(`${course.course}|${course.name}`);
     if (toolMode) {
@@ -998,7 +1036,14 @@ export default function Screen() {
         {showTabs && (
           <Animated.View
             entering={animationsEnabled ? CONTENT_REVEAL : undefined}
-            layout={animationsEnabled ? LinearTransition.duration(GRADES_CROSSFADE_MS) : undefined}>
+            // Native only: Reanimated's web layout transition pins the element
+            // `position: absolute` once it finishes, pulling the tabs out of flow
+            // so the term stage slid up underneath them.
+            layout={
+              animationsEnabled && Platform.OS !== 'web'
+                ? LinearTransition.duration(GRADES_CROSSFADE_MS)
+                : undefined
+            }>
             <Tabs value={currentTerm} onValueChange={handleTabChange} className="mb-3 w-full">
               <TabsList className="w-full">
                 {terms.map((term) => (
@@ -1090,7 +1135,7 @@ export default function Screen() {
                     onReorder={(next) => handleReorder(term, next)}
                     onOpenCourse={(course) => openCourse(term, label, course)}
                     onLoadFromStorage={() => handleLoadFromStorage(term)}
-                    canLoadFromStorage={hasStorageData(term)}
+                    canLoadFromStorage={!!getStoredGradesView(term)}
                     storageLoadPulse={storageLoadPulseByTerm[term] ?? 0}
                   />
                 </TermPageShift>
@@ -1123,7 +1168,7 @@ export default function Screen() {
             progress={progressByTerm[currentTerm] || progressByTerm.initial}
             animationsEnabled={animationsEnabled}
             onLoadFromStorage={() => handleLoadFromStorage()}
-            canLoadFromStorage={hasStorageData(loadingTerms.initial ? getInitialTerm() : currentTerm)}
+            canLoadFromStorage={!!getStoredGradesView(loadingTerms.initial ? getInitialTerm() : currentTerm)}
             onFadedOut={() => setInitialOverlayDone(true)}
           />
         )}
@@ -1197,6 +1242,10 @@ function InitialLoadingOverlay({
 
   return (
     <Animated.View
+      // `box-none` so the overlay itself never intercepts a tap: it is pinned
+      // over the term tabs, and while it faded out it was still swallowing
+      // presses on them. Its own button stays tappable.
+      pointerEvents="box-none"
       style={[
         { position: 'absolute', top: 0, left: 0, right: 0 },
         animationsEnabled ? animatedStyle : undefined,
@@ -1208,7 +1257,7 @@ function InitialLoadingOverlay({
           indicatorClassName="bg-primary"
           className="w-full"
         />
-        <View pointerEvents={dataStillLoading ? 'auto' : 'none'}>
+        <View pointerEvents={dataStillLoading ? 'box-none' : 'none'}>
           <Button variant="outline" size="sm" onPress={onLoadFromStorage} disabled={!canLoadFromStorage}>
             <Text>Load from Storage</Text>
           </Button>

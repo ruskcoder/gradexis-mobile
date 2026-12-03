@@ -3,8 +3,9 @@
 // they work offline and never trigger extra network calls. Mirrors
 // gradexis-web's src/lib/insights.js.
 
-import { GPA_CONFIGS } from '@/lib/gpa-configs';
+import { GPA_CONFIGS, letterForGrade } from '@/lib/gpa-configs';
 import type { BellSchedule, GradeChange, User } from '@/lib/store';
+import { formatDecimal } from '@/lib/grade-display';
 
 type Snapshot = { loadedAt: number; average: any; categories: any; scores: any[] };
 
@@ -75,8 +76,12 @@ export function getCurrentClasses(user: User | null | undefined): {
 
 const usableScore = (s: any) => {
   const v = parseFloat(s.score);
-  const dropped = s.badges && s.badges.includes('dropped');
-  return !isNaN(v) && s.score !== '···' && s.score !== '' && !s.excluded && !dropped;
+  // Exempt work is excluded from the average exactly like dropped work — the
+  // What-If calculator already did this, so leaving it in here made the goal
+  // plan and the missing-work gain disagree with What-If.
+  const exemptOrDropped =
+    s.badges && (s.badges.includes('dropped') || s.badges.includes('exempt'));
+  return !isNaN(v) && s.score !== '···' && s.score !== '' && !s.excluded && !exemptOrDropped;
 };
 
 /** Category-weighted average — same math as the What-If calculator. */
@@ -113,15 +118,22 @@ export function neededOnNext(
 ): number | null {
   const cats = categories || {};
   if (!cats[category]) return null;
+  // Only categories that currently feed the average count toward the
+  // denominator — `recalculateAverage` skips the ones with no assignments, so
+  // counting an empty category here would solve for a different average than
+  // the app shows. The target category always counts: the hypothetical new
+  // assignment is what gives it points.
   let totalWeight = 0;
   let other = 0;
   for (const [name, c] of Object.entries<any>(cats)) {
+    if (name !== category && !(parseFloat(c.maximumPoints) > 0)) continue;
     const w = parseFloat(c.categoryWeight) || 1;
     totalWeight += w;
     if (name !== category) other += (parseFloat(c.percent) || 0) * w;
   }
   const cat = cats[category];
   const catWeight = parseFloat(cat.categoryWeight) || 1;
+  if (!(totalWeight > 0) || !(catWeight > 0)) return null;
   const requiredCatPercent = (target * totalWeight - other) / catWeight;
   const maxPts = parseFloat(cat.maximumPoints) || 0;
   const stuPts = parseFloat(cat.studentsPoints) || 0;
@@ -155,6 +167,7 @@ export interface MissingAssignment {
 
 /** Every missing / zero assignment across classes, with the gain if turned in at 100%. */
 export function getMissingAssignments(classes: InsightClass[]): MissingAssignment[] {
+  const seenIds = new Map<string, number>();
   const out: MissingAssignment[] = [];
   for (const cls of classes || []) {
     const scores = cls.scores || [];
@@ -175,8 +188,14 @@ export function getMissingAssignments(classes: InsightClass[]): MissingAssignmen
         const before = recalculateAverage(cls.categories, patch(0));
         if (after !== null && before !== null) gain = after - before;
       }
+      const baseId = `${cls.key}|${s.name}|${s.dateDue || ''}`;
+      const n = seenIds.get(baseId) ?? 0;
+      seenIds.set(baseId, n + 1);
       out.push({
-        id: `${cls.key}|${s.name}|${s.dateDue || ''}`,
+        // Repeats of the same name AND due date (a "Daily Work" pair, say) get a
+        // counter so ids stay unique. Not the list index: that shifts whenever
+        // the portal adds an assignment, which would duplicate auto-todos.
+        id: n ? `${baseId}|${n}` : baseId,
         classKey: cls.key,
         className: cls.name,
         name: s.name,
@@ -196,12 +215,7 @@ export function defaultGpaType(user: User | null | undefined) {
 }
 
 function letterFor(grade: number, labels: Record<string, string>) {
-  const n = Math.round(grade);
-  for (const [letter, range] of Object.entries(labels)) {
-    const [min, max] = range.split('-').map(Number);
-    if (n >= min && n <= max) return letter;
-  }
-  return null;
+  return letterForGrade(Math.round(grade), labels);
 }
 
 function guessType(name: string, types: string[]) {
@@ -272,10 +286,13 @@ export function diffGrades(
     const from = parseNum(prev.average);
     const to = parseNum(c.average ?? c.averages?.[term]);
     const prevNames = new Set((prev.scores || []).map((s: any) => `${s.name}|${s.dateDue}`));
-    const newAssignments =
-      Array.isArray(c.scores) && prev.scores?.length
-        ? c.scores.filter((s: any) => !prevNames.has(`${s.name}|${s.dateDue}`)).map((s: any) => s.name)
-        : [];
+    // `prev.scores?.length` used to gate this, so the FIRST assignments to ever
+    // land in a class were never announced — only later ones were. An absent
+    // `scores` array on the previous snapshot still means "we have no detail to
+    // diff against", but an empty one means "there genuinely were none".
+    const newAssignments = Array.isArray(c.scores) && Array.isArray(prev.scores)
+      ? c.scores.filter((s: any) => !prevNames.has(`${s.name}|${s.dateDue}`)).map((s: any) => s.name)
+      : [];
     const avgChanged = from !== null && to !== null && Math.abs(from - to) >= 0.005;
     if (avgChanged || newAssignments.length) {
       changes.push({
@@ -358,7 +375,11 @@ export function periodStatus(schedule: BellSchedule | undefined, now = new Date(
     next,
     minutesLeft: current ? Math.ceil(current.end - t) : null,
     minutesUntilNext: next ? Math.ceil(next.start - t) : null,
-    progress: current ? (t - current.start) / (current.end - current.start) : null,
+    // A malformed period whose start equals its end would divide by zero here.
+    progress:
+      current && current.end > current.start
+        ? (t - current.start) / (current.end - current.start)
+        : null,
   };
 }
 
@@ -370,7 +391,7 @@ export function shareSummary(
   const letter = (n: number) => (n >= 90 ? 'A' : n >= 80 ? 'B' : n >= 70 ? 'C' : n >= 60 ? 'D' : 'F');
   const lines = classes
     .filter((c) => c.average !== null)
-    .map((c) => `${c.name}: ${opts.hideNumbers ? letter(c.average!) : c.average!.toFixed(2)}`);
+    .map((c) => `${c.name}: ${opts.hideNumbers ? letter(c.average!) : formatDecimal(c.average!)}`);
   if (opts.gpa != null && !opts.hideNumbers) lines.push('', `Projected GPA: ${opts.gpa.toFixed(3)}`);
   return ['My grades', '', ...lines].join('\n');
 }

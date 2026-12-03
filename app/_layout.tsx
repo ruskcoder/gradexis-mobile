@@ -12,10 +12,11 @@ import { ThemeProvider } from 'expo-router/react-navigation';
 import { PortalHost } from '@rn-primitives/portal';
 import * as SystemUI from 'expo-system-ui';
 import { Stack, usePathname, useRouter } from 'expo-router';
+import { Stack as JsStack } from 'expo-router/js-stack';
 import { StatusBar } from 'expo-status-bar';
 import * as React from 'react';
 import { useUniwind } from 'uniwind';
-import { AppState, View } from 'react-native';
+import { AppState, Platform, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -132,6 +133,18 @@ function AppContent() {
         }}
         className="flex-1"
       >
+        {Platform.OS === 'web' ? (
+          // Web: the native stack (react-native-screens) has no transitions in
+          // a browser, so use the JS stack there for an iOS-style slide.
+          <JsStack
+            screenOptions={{
+              headerShown: false,
+              animation: 'slide_from_right',
+              gestureEnabled: true,
+              cardStyle: { backgroundColor: currentTheme.colors.background },
+            }}
+          />
+        ) : (
         <Stack
           screenOptions={{
             headerShown: false,
@@ -144,6 +157,7 @@ function AppContent() {
             freezeOnBlur: false,
           }}
         />
+        )}
       </View>
       <PortalHost />
     </ThemeProvider>

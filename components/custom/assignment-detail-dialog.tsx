@@ -14,6 +14,7 @@ import { Edit, Save, Trash2 } from 'lucide-react-native';
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import type { AssignmentScore } from '@/components/custom/assignment-card';
+import { formatDecimal } from '@/lib/grade-display';
 
 const BADGE_COLORS: Record<string, string> = {
   missing: 'bg-red-500',
@@ -85,7 +86,7 @@ export function AssignmentDetailDialog({
         <DetailRow label="Due Date" value={score.dateDue} />
         {score.dateAssigned && <DetailRow label="Assigned" value={score.dateAssigned} />}
         {score.score !== null && score.score !== undefined && (
-          <DetailRow label="Score" value={parseFloat(String(score.score)).toFixed(2)} />
+          <DetailRow label="Score" value={formatDecimal(parseFloat(String(score.score)))} />
         )}
         {score.totalPoints !== undefined && (
           <DetailRow label="Max Points" value={String(score.totalPoints)} />
@@ -103,7 +104,7 @@ export function AssignmentDetailDialog({
               />
             ) : (
               <Text className="text-sm text-muted-foreground">
-                {parseFloat(String(score.percentage)).toFixed(2)}%
+                {formatDecimal(parseFloat(String(score.percentage)))}%
               </Text>
             )}
           </View>

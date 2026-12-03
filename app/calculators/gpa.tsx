@@ -12,7 +12,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Text } from '@/components/ui/text';
-import { GPA_CONFIGS } from '@/lib/gpa-configs';
+import { GPA_CONFIGS, letterForGrade } from '@/lib/gpa-configs';
 import { getTranscript } from '@/lib/grades-api';
 import { useCurrentUser, useStore } from '@/lib/store';
 import { Plus, RotateCcw, Trash2 } from 'lucide-react-native';
@@ -36,6 +36,13 @@ interface Course {
   year?: string;
 }
 
+/** A transcript grade cell as a number when it is one, else its trimmed text. */
+function parseGradeCell(raw: any): string | number {
+  const text = String(raw ?? '').trim();
+  const n = parseFloat(text);
+  return Number.isFinite(n) ? n : text;
+}
+
 function determineDefaultCourseType(courseCode: string, courseName: string) {
   const code = courseCode.toLowerCase();
   const name = courseName.toLowerCase();
@@ -46,11 +53,23 @@ function determineDefaultCourseType(courseCode: string, courseName: string) {
 }
 
 function DiffChip({ value, precision }: { value: number; precision: number }) {
-  const bg = value > 0 ? '#dcfce7' : value < 0 ? '#fee2e2' : '#f3f4f6';
-  const fg = value > 0 ? '#15803d' : value < 0 ? '#b91c1c' : '#374151';
+  // Theme classes rather than fixed hex: the old light-mode greens/reds sat as
+  // pale blocks on a dark background.
+  const tone =
+    value > 0
+      ? 'bg-green-100 dark:bg-green-900'
+      : value < 0
+        ? 'bg-red-100 dark:bg-red-900'
+        : 'bg-muted';
+  const text =
+    value > 0
+      ? 'text-green-700 dark:text-green-200'
+      : value < 0
+        ? 'text-red-700 dark:text-red-200'
+        : 'text-muted-foreground';
   return (
-    <View className="rounded px-1.5 py-0.5" style={{ backgroundColor: bg }}>
-      <Text className="text-xs font-semibold" style={{ color: fg }}>
+    <View className={`rounded px-1.5 py-0.5 ${tone}`}>
+      <Text className={`text-xs font-semibold ${text}`}>
         {value > 0 ? '+' : ''}
         {value.toFixed(precision)}
       </Text>
@@ -147,7 +166,11 @@ function GPACalculatorContent() {
               source: 'transcript',
               courseCode,
               courseName,
-              grade: parseInt(gradeStr) || 0,
+              // Keep the raw value when the transcript reports a letter or
+              // credit grade ("A", "P"): parseInt turned those into 0, which
+              // `calculateGPA` then filtered out, so the course vanished from
+              // the GPA. `gradeToLetter` already understands letter grades.
+              grade: parseGradeCell(gradeStr),
               type: determineDefaultCourseType(courseCode, courseName),
               isDeleted: !!user?.deletedTranscriptCourses?.includes(
                 `${courseCode}-${courseName}-${semesterKey}`
@@ -210,13 +233,11 @@ function GPACalculatorContent() {
       if (typeof grade === 'string' && Object.keys(labels).includes(grade.toUpperCase())) {
         return grade.toUpperCase();
       }
-      const num = parseInt(String(grade));
+      // parseFloat, not parseInt: an 89.6 has to land in the same band the
+      // portal puts it in, and parseInt truncated it to 89.
+      const num = parseFloat(String(grade));
       if (isNaN(num)) return '';
-      for (const [letter, range] of Object.entries(labels)) {
-        const [min, max] = range.split('-').map(Number);
-        if (num >= min && num <= max) return letter;
-      }
-      return '';
+      return letterForGrade(num, labels) ?? '';
     },
     [gpaType]
   );
@@ -238,7 +259,9 @@ function GPACalculatorContent() {
     (coursesToCalc: Course[], excludeDeleted = true) => {
       const validCourses = coursesToCalc.filter((c) => {
         if (excludeDeleted && c.isDeleted) return false;
-        return !!c.grade;
+        // `!!c.grade` also threw away a literal 0, which is a real failing
+        // grade, not a missing one. Only blanks are missing.
+        return c.grade !== '' && c.grade !== null && c.grade !== undefined;
       });
       if (validCourses.length === 0) return 0;
       let totalGPA = 0;
@@ -262,6 +285,11 @@ function GPACalculatorContent() {
     changeUserData('customCourses', customCourses);
   };
 
+  // NOTE: every handler below computes the next course list from `courses` and
+  // then calls `setCourses` with that value, rather than persisting from inside
+  // a `setCourses(prev => ...)` updater. Updaters must be pure — React may run
+  // them twice (StrictMode, or a re-render during concurrent work), which
+  // double-wrote the persisted account data.
   const addCustomCourse = () => {
     const newCourse: Course = {
       id: nextCourseId.current,
@@ -273,54 +301,49 @@ function GPACalculatorContent() {
       type: '',
       isDeleted: false,
     };
-    setCourses((prev) => {
-      const updated = [newCourse, ...prev];
-      persistCustomCourses(updated);
-      return updated;
-    });
     nextCourseId.current += 1;
+    const updated = [newCourse, ...courses];
+    setCourses(updated);
+    persistCustomCourses(updated);
   };
 
   const updateCourse = (courseId: string, field: 'courseName' | 'grade' | 'type', value: string) => {
-    setCourses((prev) => {
-      if (field === 'type') {
-        const target = prev.find((c) => c.uniqueId === courseId);
-        if (target?.courseName) {
-          const courseTypesByCourseName = user?.courseTypesByCourseName || {};
-          changeUserData('courseTypesByCourseName', {
-            ...courseTypesByCourseName,
-            [target.courseName]: value,
-          });
-          const updated = prev.map((c) =>
-            c.courseName === target.courseName ? { ...c, type: value } : c
-          );
-          persistCustomCourses(updated);
-          return updated;
-        }
+    if (field === 'type') {
+      const target = courses.find((c) => c.uniqueId === courseId);
+      if (target?.courseName) {
+        const courseTypesByCourseName = user?.courseTypesByCourseName || {};
+        changeUserData('courseTypesByCourseName', {
+          ...courseTypesByCourseName,
+          [target.courseName]: value,
+        });
+        const updated = courses.map((c) =>
+          c.courseName === target.courseName ? { ...c, type: value } : c
+        );
+        setCourses(updated);
+        persistCustomCourses(updated);
+        return;
       }
-      const updated = prev.map((c) => (c.uniqueId === courseId ? { ...c, [field]: value } : c));
-      persistCustomCourses(updated);
-      return updated;
-    });
+    }
+    const updated = courses.map((c) => (c.uniqueId === courseId ? { ...c, [field]: value } : c));
+    setCourses(updated);
+    persistCustomCourses(updated);
   };
 
   const toggleDeleteCourse = (courseId: string) => {
-    setCourses((prev) => {
-      const updated = prev
-        .map((c) => {
-          if (c.uniqueId !== courseId) return c;
-          if (c.source === 'custom') return null;
-          return { ...c, isDeleted: !c.isDeleted };
-        })
-        .filter((c): c is Course => c !== null);
+    const updated = courses
+      .map((c) => {
+        if (c.uniqueId !== courseId) return c;
+        if (c.source === 'custom') return null;
+        return { ...c, isDeleted: !c.isDeleted };
+      })
+      .filter((c): c is Course => c !== null);
 
-      const deletedTranscriptCourses = updated
-        .filter((c) => c.isDeleted && c.source === 'transcript')
-        .map((c) => `${c.courseCode}-${c.courseName}-${c.schoolYear}`);
-      changeUserData('deletedTranscriptCourses', deletedTranscriptCourses);
-      persistCustomCourses(updated);
-      return updated;
-    });
+    const deletedTranscriptCourses = updated
+      .filter((c) => c.isDeleted && c.source === 'transcript')
+      .map((c) => `${c.courseCode}-${c.courseName}-${c.schoolYear}`);
+    setCourses(updated);
+    changeUserData('deletedTranscriptCourses', deletedTranscriptCourses);
+    persistCustomCourses(updated);
   };
 
   const getCurrentGPA = () => {
@@ -417,15 +440,19 @@ function GPACalculatorContent() {
           </View>
 
           {displayCourses.length === 0 && (
-            <Text className="py-2 text-muted-foreground">No transcript courses found.</Text>
+            <Text className="py-2 text-muted-foreground">
+              No transcript courses found — add your own below.
+            </Text>
           )}
 
-          {displayCourses.length > 0 && (
+          {/* Add Course is NOT gated on having transcript courses: it used to be,
+              which left anyone with an empty transcript no way in at all. */}
+          <View className="gap-2">
+            <Button variant="outline" onPress={addCustomCourse}>
+              <Icon as={Plus} className="size-4" />
+              <Text>Add Course</Text>
+            </Button>
             <View className="gap-2">
-              <Button variant="outline" onPress={addCustomCourse}>
-                <Icon as={Plus} className="size-4" />
-                <Text>Add Course</Text>
-              </Button>
               
               {displayCourses.map((course) => {
                 const courseGPA = calculateCourseGPA(course.grade, course.type);
@@ -502,7 +529,7 @@ function GPACalculatorContent() {
                 );
               })}
             </View>
-          )}
+          </View>
         </ScrollView>
       )}
     </View>

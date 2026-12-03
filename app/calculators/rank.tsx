@@ -12,19 +12,36 @@ import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+// `gpa` / `rank` hold the RAW TEXT the user typed, not a parsed number.
+// Parsing on every keystroke made a decimal GPA impossible to enter: typing
+// "3.8" produced parseFloat("3.") === 3, which re-rendered the field as "3" and
+// swallowed the decimal point. Garbage input also became NaN and rendered as the
+// literal text "NaN". Parsing happens once, in `predictRank`.
 interface RankPoint {
   id: number;
-  gpa: number | null;
-  rank: number | null;
+  gpa: string;
+  rank: string;
 }
 
 function DiffChip({ value }: { value: number }) {
-  // Lower rank number is better, so the color logic is inverted from a plain diff.
-  const bg = value < 0 ? '#dcfce7' : value > 0 ? '#fee2e2' : '#f3f4f6';
-  const fg = value < 0 ? '#15803d' : value > 0 ? '#b91c1c' : '#374151';
+  // Lower rank number is better, so the color logic is inverted from a plain
+  // diff. Theme classes rather than fixed hex: the old light-mode greens/reds
+  // sat as pale blocks on a dark background.
+  const tone =
+    value < 0
+      ? 'bg-green-100 dark:bg-green-900'
+      : value > 0
+        ? 'bg-red-100 dark:bg-red-900'
+        : 'bg-muted';
+  const text =
+    value < 0
+      ? 'text-green-700 dark:text-green-200'
+      : value > 0
+        ? 'text-red-700 dark:text-red-200'
+        : 'text-muted-foreground';
   return (
-    <View className="rounded px-1.5 py-0.5" style={{ backgroundColor: bg }}>
-      <Text className="text-xs font-semibold" style={{ color: fg }}>
+    <View className={`rounded px-1.5 py-0.5 ${tone}`}>
+      <Text className={`text-xs font-semibold ${text}`}>
         {value > 0 ? '+' : ''}
         {value}
       </Text>
@@ -100,13 +117,17 @@ function RankCalculatorContent() {
         }
 
         if (user?.rankDataPoints?.length) {
-          const points = user.rankDataPoints.map((p, idx) => ({ id: idx + 1, ...p }));
+          const points = user.rankDataPoints.map((p, idx) => ({
+            id: idx + 1,
+            gpa: p.gpa === null || p.gpa === undefined || !Number.isFinite(p.gpa) ? '' : String(p.gpa),
+            rank: p.rank === null || p.rank === undefined || !Number.isFinite(p.rank) ? '' : String(p.rank),
+          }));
           setRankPoints(points);
           nextRankId.current = points.length + 1;
         } else {
           setRankPoints([
-            { id: 1, gpa: null, rank: null },
-            { id: 2, gpa: null, rank: null },
+            { id: 1, gpa: '', rank: '' },
+            { id: 2, gpa: '', rank: '' },
           ]);
           nextRankId.current = 3;
         }
@@ -124,12 +145,11 @@ function RankCalculatorContent() {
 
   const predictRank = (targetGPA: number) => {
     const validPoints = rankPoints
-      .filter((p) => p.gpa !== null && p.rank !== null)
-      .map((p) => ({ gpa: Number(p.gpa), rank: Number(p.rank) }))
-      .filter((p) => !isNaN(p.gpa) && !isNaN(p.rank));
+      .map((p) => ({ gpa: parseFloat(p.gpa), rank: parseInt(p.rank, 10) }))
+      .filter((p) => Number.isFinite(p.gpa) && Number.isFinite(p.rank));
 
     if (validPoints.length === 0) return null;
-    if (validPoints.length === 1) return validPoints[0].rank;
+    if (validPoints.length === 1) return clampRank(validPoints[0].rank);
 
     const n = validPoints.length;
     const sumX = validPoints.reduce((sum, p) => sum + p.gpa, 0);
@@ -138,57 +158,64 @@ function RankCalculatorContent() {
     const sumX2 = validPoints.reduce((sum, p) => sum + p.gpa * p.gpa, 0);
 
     const denominator = n * sumX2 - sumX * sumX;
-    if (denominator === 0) return Math.round(sumY / n);
+    if (denominator === 0) return clampRank(Math.round(sumY / n));
 
     const slope = (n * sumXY - sumX * sumY) / denominator;
     const intercept = (sumY - slope * sumX) / n;
     const predicted = Math.round(slope * targetGPA + intercept);
-    return predicted < 1 ? 1 : predicted;
+    return clampRank(predicted);
   };
 
+  /** No rank is better than 1st, or worse than last in the class. */
+  const clampRank = (rank: number) => {
+    if (!Number.isFinite(rank)) return null;
+    const floored = Math.max(1, rank);
+    return classSize && classSize > 0 ? Math.min(floored, classSize) : floored;
+  };
+
+  // The persisted shape stays numeric (`{ gpa: number | null, rank: number | null }`)
+  // so older installs and the web app keep reading it; the raw text lives only
+  // in component state.
+  const persistRankPoints = (points: RankPoint[]) => {
+    changeUserData(
+      'rankDataPoints',
+      points.map((p) => {
+        const gpa = parseFloat(p.gpa);
+        const rank = parseInt(p.rank, 10);
+        return {
+          gpa: Number.isFinite(gpa) ? gpa : null,
+          rank: Number.isFinite(rank) ? rank : null,
+        };
+      })
+    );
+  };
+
+  // Each handler computes the next list and then calls `setRankPoints` with it,
+  // rather than persisting from inside a `setRankPoints(prev => ...)` updater —
+  // updaters must be pure, and React may run them twice.
   const updateRankPoint = (pointId: number, field: 'gpa' | 'rank', value: string) => {
-    setRankPoints((prev) => {
-      const updated = prev.map((p) =>
-        p.id === pointId
-          ? {
-              ...p,
-              [field]: value === '' ? null : field === 'gpa' ? parseFloat(value) : parseInt(value),
-            }
-          : p
-      );
-      changeUserData(
-        'rankDataPoints',
-        updated.map(({ gpa, rank }) => ({ gpa, rank }))
-      );
-      return updated;
-    });
+    const updated = rankPoints.map((p) => (p.id === pointId ? { ...p, [field]: value } : p));
+    setRankPoints(updated);
+    persistRankPoints(updated);
   };
 
   const addRankPoint = () => {
-    setRankPoints((prev) => {
-      const updated = [...prev, { id: nextRankId.current, gpa: null, rank: null }];
-      changeUserData(
-        'rankDataPoints',
-        updated.map(({ gpa, rank }) => ({ gpa, rank }))
-      );
-      return updated;
-    });
+    const updated = [...rankPoints, { id: nextRankId.current, gpa: '', rank: '' }];
     nextRankId.current += 1;
+    setRankPoints(updated);
+    persistRankPoints(updated);
   };
 
   const deleteRankPoint = (pointId: number) => {
-    setRankPoints((prev) => {
-      const updated = prev.filter((p) => p.id !== pointId);
-      changeUserData(
-        'rankDataPoints',
-        updated.map(({ gpa, rank }) => ({ gpa, rank }))
-      );
-      return updated;
-    });
+    const updated = rankPoints.filter((p) => p.id !== pointId);
+    setRankPoints(updated);
+    persistRankPoints(updated);
   };
 
-  const userGPANum = userRankGPA ? parseFloat(userRankGPA) : null;
-  const predictedRank = userGPANum ? predictRank(userGPANum) : null;
+  // `userGPANum ? ...` treated a GPA of 0 as "not entered".
+  const parsedUserGPA = parseFloat(userRankGPA);
+  const userGPANum = Number.isFinite(parsedUserGPA) ? parsedUserGPA : null;
+  const predictedRank = userGPANum !== null ? predictRank(userGPANum) : null;
 
   return (
     <View className="flex-1 bg-background">
@@ -213,9 +240,11 @@ function RankCalculatorContent() {
             />
             <StatCard
               label="Predicted Rank"
-              value={predictedRank && classSize ? `${predictedRank} / ${classSize}` : '—'}
+              value={predictedRank !== null && classSize ? `${predictedRank} / ${classSize}` : '—'}
               colorClass="border-orange-300 bg-orange-100 dark:border-orange-700 dark:bg-orange-950">
-              {predictedRank && currentRank && <DiffChip value={predictedRank - currentRank} />}
+              {predictedRank !== null && currentRank !== null && (
+                <DiffChip value={predictedRank - currentRank} />
+              )}
             </StatCard>
           </View>
 
@@ -229,14 +258,14 @@ function RankCalculatorContent() {
             {rankPoints.map((point) => (
               <View key={point.id} className="flex-row items-center gap-2">
                 <Input
-                  value={point.gpa === null ? '' : String(point.gpa)}
+                  value={point.gpa}
                   onChangeText={(v) => updateRankPoint(point.id, 'gpa', v)}
                   placeholder="3.8"
                   keyboardType="decimal-pad"
                   className="h-9 flex-1"
                 />
                 <Input
-                  value={point.rank === null ? '' : String(point.rank)}
+                  value={point.rank}
                   onChangeText={(v) => updateRankPoint(point.id, 'rank', v)}
                   placeholder="15"
                   keyboardType="number-pad"

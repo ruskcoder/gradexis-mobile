@@ -94,12 +94,26 @@ function normalizeExemptDropped(classData: ClassData): ClassData {
   return { ...classData, scores };
 }
 
+/**
+ * The average the what-if ring compares against.
+ *
+ * Prefers the portal's own reported average, falling back to the locally
+ * recomputed one when the portal reports nothing numeric — `|| 0` used to make a
+ * blank average read as a hard "From 0".
+ */
+function baselineAverage(classData: ClassData): number {
+  const reported = parseFloat(String(classData.average));
+  if (Number.isFinite(reported)) return reported;
+  const { average } = recalculateGrades(classData.categories || {}, classData.scores || []);
+  return average;
+}
+
 export function WhatIfContent({ classData }: { classData: ClassData }) {
   const { width: windowWidth } = useWindowDimensions();
   const columnWidth = (windowWidth - 32 - 12) / 2;
 
   const [current, setCurrent] = React.useState<ClassData>(() => normalizeExemptDropped(classData));
-  const [originalAverage] = React.useState(parseFloat(String(classData.average)) || 0);
+  const [originalAverage, setOriginalAverage] = React.useState(() => baselineAverage(classData));
   const [activeTab, setActiveTab] = React.useState<'predict' | 'target'>('predict');
 
   const [manualName, setManualName] = React.useState('');
@@ -119,6 +133,10 @@ export function WhatIfContent({ classData }: { classData: ClassData }) {
   if (classData !== prevClassData) {
     setPrevClassData(classData);
     setCurrent(normalizeExemptDropped(classData));
+    // Must reset too: it was frozen at first mount, so after the class detail
+    // resolved (or a different course loaded) the "From" ring kept showing the
+    // previous class's average.
+    setOriginalAverage(baselineAverage(classData));
   }
 
   // Fully derived from the target inputs + current categories, so it's
@@ -133,7 +151,6 @@ export function WhatIfContent({ classData }: { classData: ClassData }) {
     if (!currentCategoryData) return null;
 
     const categoryStates: Record<string, any> = {};
-    let totalWeight = 0;
 
     Object.entries(current.categories || {}).forEach(([catName, catData]: any) => {
       const weight = parseFloat(catData.categoryWeight) || 1;
@@ -142,17 +159,24 @@ export function WhatIfContent({ classData }: { classData: ClassData }) {
       const studentPoints = parseFloat(catData.studentsPoints) || 0;
 
       categoryStates[catName] = { weight, percent, maxPoints, studentPoints };
-      totalWeight += weight;
     });
 
+    // Only the categories that actually feed the average may count toward the
+    // denominator. `recalculateGrades` skips categories with no assignments, so
+    // including an empty one here (a "Final Exam" bucket, a just-added category)
+    // solved for a different average than the app then displays — the suggested
+    // score never actually reached the target. The target category always
+    // counts: the new assignment is what gives it points.
+    let totalWeight = 0;
     let otherContribution = 0;
-    Object.entries(categoryStates).forEach(([catName, catState]) => {
-      if (catName !== targetCategory) {
-        otherContribution += catState.percent * catState.weight;
-      }
+    Object.entries(categoryStates).forEach(([catName, catState]: any) => {
+      if (catName !== targetCategory && !(catState.maxPoints > 0)) return;
+      totalWeight += catState.weight;
+      if (catName !== targetCategory) otherContribution += catState.percent * catState.weight;
     });
 
     const targetCatWeight = categoryStates[targetCategory].weight;
+    if (!(totalWeight > 0) || !(targetCatWeight > 0)) return null;
     const requiredTargetCatPercent = (targetAvgVal * totalWeight - otherContribution) / targetCatWeight;
 
     const currentMaxPoints = categoryStates[targetCategory].maxPoints;
@@ -524,7 +548,10 @@ export function WhatIfContent({ classData }: { classData: ClassData }) {
           <View className="gap-2">
             {current.scores.map((score: any, idx: number) => (
               <AssignmentCard
-                key={idx}
+                // Keyed by identity, not position: with a bare index, deleting
+                // or disabling a row made React reuse the previous row's state
+                // for whatever slid up into that slot.
+                key={`${score.name}|${score.dateDue ?? ''}|${idx}`}
                 score={score}
                 onRemove={() => handleRemoveGrade(idx)}
                 onToggleExcluded={() => handleToggleExcluded(idx)}

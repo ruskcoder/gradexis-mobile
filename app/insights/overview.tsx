@@ -85,7 +85,9 @@ function GpaWidget({ classes }: { classes: InsightClass[] }) {
         if (['rank', 'quartile', 'Weighted GPA*', 'Unweighted GPA*'].includes(k)) continue;
         courses += Math.max(0, (sem?.data?.length || 1) - 1);
       }
-      setTranscript({ weighted: parseFloat(t['Weighted GPA*']) || null, courses });
+      // `|| null` also discarded a legitimate 0.0.
+      const weightedGpa = parseFloat(t['Weighted GPA*']);
+      setTranscript({ weighted: Number.isFinite(weightedGpa) ? weightedGpa : null, courses });
     } catch (e: any) {
       Alert.alert('Could not load transcript', e?.message ?? String(e));
     } finally {
@@ -216,7 +218,8 @@ function ClassesWidget({ classes, term }: { classes: InsightClass[]; term: strin
   const user = useCurrentUser();
   const router = useRouter();
   const { numberDisplay } = useAppSettings();
-  const goals = user?.goals || {};
+  // Goals removed.
+  // const goals = user?.goals || {};
 
   return (
     <Widget title="Classes" icon={Target}>
@@ -225,8 +228,9 @@ function ClassesWidget({ classes, term }: { classes: InsightClass[]; term: strin
       ) : (
         <View>
           {classes.map((cls) => {
-            const goal = goals[cls.key];
-            const belowGoal = goal !== undefined && cls.average !== null && cls.average < goal;
+            // Goals removed.
+            // const goal = goals[cls.key];
+            // const belowGoal = goal !== undefined && cls.average !== null && cls.average < goal;
             const atRisk = cls.average !== null && cls.average < 70;
             return (
               <Pressable
@@ -241,13 +245,13 @@ function ClassesWidget({ classes, term }: { classes: InsightClass[]; term: strin
                 }>
                 <View className="min-w-0 flex-1">
                   <View className="flex-row items-center gap-1">
-                    {(atRisk || belowGoal) && <Icon as={AlertTriangle} className="size-4 text-red-500" />}
+                    {atRisk && <Icon as={AlertTriangle} className="size-4 text-red-500" />}
                     <Text className="flex-1 font-medium" numberOfLines={1}>
                       {cls.name}
                     </Text>
                   </View>
                   <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-                    {goal !== undefined ? `Goal ${goal}` : cls.course}
+                    {cls.course}
                   </Text>
                 </View>
                 {cls.delta !== null && (
@@ -265,7 +269,7 @@ function ClassesWidget({ classes, term }: { classes: InsightClass[]; term: strin
               </Pressable>
             );
           })}
-          <Text className="pt-2 text-xs text-muted-foreground">Tap a class to set a goal or add notes.</Text>
+          <Text className="pt-2 text-xs text-muted-foreground">Tap a class to add notes.</Text>
         </View>
       )}
     </Widget>
@@ -364,7 +368,9 @@ export default function OverviewScreen() {
   const { term, loadedAt, classes } = React.useMemo(() => getCurrentClasses(user), [user]);
 
   const share = (hideNumbers: boolean) => {
-    const gpa = locked ? null : (projectGpa(user, classes)?.gpa ?? null);
+    // GPA projection removed — use the GPA calculator instead.
+    // const gpa = locked ? null : (projectGpa(user, classes)?.gpa ?? null);
+    const gpa = null;
     Share.share({ message: shareSummary(classes, { hideNumbers, gpa }) }).catch(() => {});
   };
 
@@ -393,7 +399,8 @@ export default function OverviewScreen() {
             {term} · last updated {new Date(loadedAt).toLocaleString()}
           </Text>
         )}
-        <GpaWidget classes={classes} />
+        {/* GPA projection removed — use the GPA calculator instead. */}
+        {/* <GpaWidget classes={classes} /> */}
         <BellWidget />
         <ClassesWidget classes={classes} term={term} />
         <MissingWidget classes={classes} />

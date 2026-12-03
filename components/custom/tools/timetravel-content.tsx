@@ -6,6 +6,7 @@ import { Text } from '@/components/ui/text';
 import type { CourseHistoryEntry } from '@/lib/use-course-history';
 import * as React from 'react';
 import { ScrollView, View, useWindowDimensions } from 'react-native';
+import { formatDecimal } from '@/lib/grade-display';
 
 function chunkCategories(categories: Record<string, any>) {
   const entries = Object.entries(categories);
@@ -89,7 +90,7 @@ export function TimeTravelContent({ history }: { history: CourseHistoryEntry[] }
               {delta !== null ? (
                 <Text className={`text-sm font-semibold ${delta > 0 ? 'text-green-600' : delta < 0 ? 'text-red-600' : ''}`}>
                   {delta > 0 ? '+' : ''}
-                  {delta.toFixed(2)} (now {to.toFixed(2)})
+                  {delta.toFixed(2)} (now {formatDecimal(to)})
                 </Text>
               ) : (
                 'average unavailable'

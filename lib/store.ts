@@ -142,9 +142,24 @@ export interface User {
     termTree: any[];
     currentTerms: string[];
     hasSubterms: boolean;
+    // Latest all-in-one payload (Skyward/PowerSchool), without assignment detail.
+    // History skips blank columns, so it alone can't tell which classes are in
+    // session for an ungraded term; "Load from Storage" reads this instead.
+    lastClasses?: any[];
+    lastLoadedAt?: number;
     history: Record<
       string,
-      Record<string, Array<{ loadedAt: number; average: any; categories: any; scores: any[] }>>
+      Record<
+        string,
+        Array<{
+          loadedAt: number;
+          average: any;
+          categories: any;
+          scores: any[];
+          // Present only for a multi-term semester roll-up (Skyward SM1/SM2).
+          groups?: Record<string, any>;
+        }>
+      >
     >;
   };
 }
@@ -157,6 +172,7 @@ export interface GradesTermMeta {
 }
 
 type GradesHistory = User['gradesStore']['history'];
+type Snapshot = GradesHistory[string][string][number];
 
 /**
  * Append this load's per-course snapshots into the term history, immutably.
@@ -166,9 +182,9 @@ type GradesHistory = User['gradesStore']['history'];
  * `addGradesStoreLoad` (which preserves them).
  */
 function pushSnapshot(
-  termBucket: Record<string, Array<{ loadedAt: number; average: any; categories: any; scores: any[] }>>,
+  termBucket: Record<string, Array<Snapshot>>,
   courseKey: string,
-  snapshot: { loadedAt: number; average: any; categories: any; scores: any[] }
+  snapshot: Snapshot
 ): void {
   const courseHistory = termBucket[courseKey] ? [...termBucket[courseKey]] : [];
   termBucket[courseKey] = courseHistory;
@@ -177,7 +193,8 @@ function pushSnapshot(
     latest &&
     JSON.stringify(latest.average) === JSON.stringify(snapshot.average) &&
     JSON.stringify(latest.categories) === JSON.stringify(snapshot.categories) &&
-    JSON.stringify(latest.scores) === JSON.stringify(snapshot.scores);
+    JSON.stringify(latest.scores) === JSON.stringify(snapshot.scores) &&
+    JSON.stringify(latest.groups) === JSON.stringify(snapshot.groups);
   if (unchanged) courseHistory[courseHistory.length - 1] = snapshot;
   else courseHistory.push(snapshot);
 }
@@ -230,11 +247,29 @@ function mergeClassesIntoHistory(
         average,
         categories: classData.categories,
         scores: classData.scores,
+        // Carried through so a class rebuilt from storage still knows it is a
+        // multi-term semester roll-up. Without it, the "What-If isn't available
+        // for a full semester" guard silently failed for any cached class and
+        // What-If ran on a semester with the wrong math.
+        groups:
+          classData.groups && typeof classData.groups === 'object' ? classData.groups : undefined,
       });
     }
   }
 
   return newHistory;
+}
+
+/** The `lastClasses` fields for a full load; cleared for per-term portals (HAC). */
+function snapshotAllInOneClasses(classes: any[]) {
+  const withAverages = (classes || []).filter(
+    (c) => c?.averages && typeof c.averages === 'object'
+  );
+  if (withAverages.length === 0) return { lastClasses: undefined, lastLoadedAt: undefined };
+  return {
+    lastClasses: withAverages.map(({ scores, categories, groups, ...rest }) => rest),
+    lastLoadedAt: Date.now(),
+  };
 }
 
 const DEFAULT_USER: User = {
@@ -338,6 +373,8 @@ interface UserStore {
     termTree: any[];
     currentTerms: string[];
     hasSubterms: boolean;
+    lastClasses?: any[];
+    lastLoadedAt?: number;
     history: Record<string, Array<{ loadedAt: number; classes: any[] }>>;
   };
   clearGradesStore: () => void;
@@ -440,11 +477,16 @@ export const useStore = create<UserStore>()(
 
       removeUser: (index: number) => {
         set((state) => {
+          if (index < 0 || index >= state.users.length) return {};
           const removed = state.users[index];
           if (removed) void deletePassword(removed);
           const newUsers = state.users.filter((_, i) => i !== index);
           let newIndex = state.currentUserIndex;
 
+          // Removing an account listed BEFORE the active one shifts the active
+          // one down by one. Without this, signing out of the first account
+          // left the *next* account selected instead of the one you were on.
+          if (index < newIndex) newIndex -= 1;
           if (newIndex >= newUsers.length) {
             newIndex = newUsers.length - 1;
           }
@@ -629,6 +671,7 @@ export const useStore = create<UserStore>()(
                 currentTerms: meta?.currentTerms ?? prev.currentTerms ?? [],
                 hasSubterms: meta?.hasSubterms ?? prev.hasSubterms ?? false,
                 history: mergeClassesIntoHistory(prev.history, term, classes),
+                ...snapshotAllInOneClasses(classes),
               },
             } as User;
           }
@@ -663,18 +706,20 @@ export const useStore = create<UserStore>()(
               newHistory[term] = { ...newHistory[term] };
 
               for (const courseKey in newHistory[term]) {
-                const courseHistory = newHistory[term][courseKey];
-                if (courseHistory && courseHistory.length > 0) {
-                  const latestEntry = courseHistory[courseHistory.length - 1];
-                  if (latestEntry) {
-                    courseHistory[courseHistory.length - 1] = {
-                      loadedAt: Date.now(),
-                      average: latestEntry.average,
-                      categories: latestEntry.categories,
-                      scores: latestEntry.scores,
-                    };
-                  }
+                const existing = newHistory[term][courseKey];
+                if (!existing || existing.length === 0) continue;
+                // Copy the array before writing into it. Assigning straight into
+                // `existing` mutated the array still held by the PREVIOUS state
+                // object, so anything comparing old and new saw them as equal.
+                const courseHistory = [...existing];
+                const latestEntry = courseHistory[courseHistory.length - 1];
+                if (latestEntry) {
+                  courseHistory[courseHistory.length - 1] = {
+                    ...latestEntry,
+                    loadedAt: Date.now(),
+                  };
                 }
+                newHistory[term][courseKey] = courseHistory;
               }
               newUsers[state.currentUserIndex] = {
                 ...currentUser,
@@ -712,6 +757,8 @@ export const useStore = create<UserStore>()(
           termTree: store.termTree ?? [],
           currentTerms: store.currentTerms ?? [],
           hasSubterms: store.hasSubterms ?? false,
+          lastClasses: store.lastClasses,
+          lastLoadedAt: store.lastLoadedAt,
           history: store.history as unknown as Record<
             string,
             Array<{ loadedAt: number; classes: any[] }>
@@ -847,6 +894,10 @@ export function hydrateSecureCredentials(): Promise<void> {
 async function doHydrateSecureCredentials(): Promise<void> {
   const users = useStore.getState().users;
   if (users.length === 0) return;
+  // Identity of the list we started from. The keystore read below is async, and
+  // an account added/removed in that window used to be wiped out by the
+  // wholesale `setState({ users: resolved })` at the end.
+  const startedFrom = users;
 
   const resolved = await Promise.all(
     users.map(async (user) => {
@@ -870,10 +921,35 @@ async function doHydrateSecureCredentials(): Promise<void> {
   );
 
   // Only touch state if something actually changed, to avoid a redundant render.
-  if (resolved.some((u, i) => u.password !== users[i]!.password || u.clMFA !== users[i]!.clMFA)) {
-    lastPasswordSnapshot = passwordSnapshot(resolved);
-    useStore.setState({ users: resolved });
+  if (!resolved.some((u, i) => u.password !== users[i]!.password || u.clMFA !== users[i]!.clMFA)) {
+    return;
   }
+
+  // Merge rather than replace: the list may have changed while we awaited the
+  // keystore (a login in progress, an account removed). Fold the recovered
+  // secrets into whatever the CURRENT list is, matched by account identity, and
+  // never resurrect an account that has since been removed.
+  const secretsFor = new Map(
+    resolved.map((u, i) => [accountKey(startedFrom[i]!), { password: u.password, clMFA: u.clMFA }])
+  );
+  const current = useStore.getState().users;
+  const merged = current.map((u) => {
+    const secrets = secretsFor.get(accountKey(u));
+    if (!secrets) return u;
+    return {
+      ...u,
+      password: u.password || secrets.password,
+      clMFA: u.clMFA || secrets.clMFA,
+    } as User;
+  });
+  if (merged.every((u, i) => u === current[i])) return;
+  lastPasswordSnapshot = passwordSnapshot(merged);
+  useStore.setState({ users: merged });
+}
+
+/** Stable identity for an account across a state replacement. */
+function accountKey(u: User): string {
+  return `${u.platform}|${u.link}|${u.username}`;
 }
 
 export const useCurrentUser = () => {

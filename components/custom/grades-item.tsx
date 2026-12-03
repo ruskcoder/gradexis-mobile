@@ -1,6 +1,6 @@
 import { Text } from '@/components/ui/text';
 import { cn } from '@/lib/utils';
-import { formatGrade } from '@/lib/grade-display';
+import { formatDecimal, formatGrade } from '@/lib/grade-display';
 import * as React from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useUniwind } from 'uniwind';
@@ -16,6 +16,26 @@ interface GradeColorInfo {
   bgColor: string;
 }
 
+
+/**
+ * The color band for a letter average, for portals that report one instead of a
+ * number. Anything unrecognised stays neutral rather than being painted red.
+ */
+const LETTER_BANDS: Record<string, GradeColorInfo['gradeColor']> = {
+  A: 'bg-green-500',
+  B: 'bg-blue-500',
+  C: 'bg-yellow-500',
+  D: 'bg-red-500',
+  F: 'bg-red-500',
+};
+const LETTER_HEX: Record<string, string> = {
+  A: '#22c55e',
+  B: '#3b82f6',
+  C: '#eab308',
+  D: '#ef4444',
+  F: '#ef4444',
+};
+
 export function gradeAndColor(
   gradeInput: number | string | null | undefined,
   badges: string[] | null = null,
@@ -27,8 +47,16 @@ export function gradeAndColor(
   if (gradeInput === null || typeof gradeInput === 'undefined' || gradeInput === '') {
     grade = '···';
   } else {
-    numericGrade = parseFloat(String(gradeInput));
-    grade = numericGrade.toPrecision(4);
+    const parsed = parseFloat(String(gradeInput));
+    if (Number.isFinite(parsed)) {
+      numericGrade = parsed;
+      grade = formatDecimal(parsed);
+    } else {
+      // A letter or credit average ("A", "P", "INC") is not a number.
+      // Formatting NaN painted a red chip reading literally "NaN" — show
+      // the portal's own value instead.
+      grade = String(gradeInput).trim();
+    }
   }
 
   if (grade === '···') {
@@ -57,7 +85,21 @@ export function gradeAndColor(
     };
   }
 
-  const numericVal = parseFloat(grade);
+  // Non-numeric average: band it by its leading letter when we recognise one,
+  // otherwise leave it neutral. Falling through to the numeric comparisons
+  // below would have made every one of them red.
+  if (numericGrade === null) {
+    const letter = grade.trim().charAt(0).toUpperCase();
+    return {
+      grade,
+      numericGrade,
+      gradeColor: LETTER_BANDS[letter] ?? 'bg-gray-400',
+      textColor: 'text-white',
+      bgColor: LETTER_HEX[letter] ?? '#9ca3af',
+    };
+  }
+
+  const numericVal = numericGrade;
   if (numericVal >= 90)
     return { grade, numericGrade, gradeColor: 'bg-green-500', textColor: 'text-white', bgColor: '#22c55e' };
   if (numericVal >= 80)

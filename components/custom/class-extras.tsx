@@ -8,6 +8,7 @@ import { useCurrentUser, useStore } from '@/lib/store';
 import { NotebookPen, Target } from 'lucide-react-native';
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
+import { formatDecimal } from '@/lib/grade-display';
 
 interface ClassRef {
   course: string;
@@ -86,7 +87,7 @@ function GoalBody({ course, name, average, categories }: ClassRef) {
         <Text className="text-xs text-muted-foreground">Set a target to see what you need on upcoming work.</Text>
       ) : avg !== null && avg >= goal ? (
         <Text className="text-sm text-green-600">
-          On track: {avg.toFixed(2)} ≥ {goal}.
+          On track: {formatDecimal(avg)} ≥ {goal}.
         </Text>
       ) : plan.length ? (
         <View className="gap-1">
@@ -148,12 +149,13 @@ function NotesBody({ course, name }: Pick<ClassRef, 'course' | 'name'>) {
   );
 }
 
-/** Goal + Notes popover buttons for a course's header bar. */
+/** Notes popover button for a course's header bar. (Goal removed.) */
 export function ClassHeaderActions(props: ClassRef) {
   const user = useCurrentUser();
   const key = `${props.course}|${props.name}`;
   return (
     <>
+      {/* Goals removed.
       <Popover>
         <PopoverTrigger asChild>
           <Pressable className="active:opacity-70">
@@ -164,6 +166,7 @@ export function ClassHeaderActions(props: ClassRef) {
           <GoalBody {...props} />
         </PopoverContent>
       </Popover>
+      */}
       <Popover>
         <PopoverTrigger asChild>
           <Pressable className="active:opacity-70">

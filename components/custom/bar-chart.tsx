@@ -23,8 +23,15 @@ export function BarChart({ data, color = '#3b82f6' }: { data: BarChartPoint[]; c
   if (data.length === 0) return null;
 
   const maxValue = Math.max(100, ...data.map((d) => d.value));
-  const gap = 8;
-  const barWidth = width > 0 ? Math.max(4, (width - gap * (data.length - 1)) / data.length) : 0;
+  // The gap has to shrink with the bars. It used to be a fixed 8px while the bar
+  // width was floored at 4px, so once the history grew past roughly a dozen
+  // loads the series was wider than the SVG and the most recent bars — the ones
+  // you actually care about — were clipped off the right edge entirely.
+  const MIN_BAR = 2;
+  const slot = data.length > 0 ? width / data.length : 0;
+  const gap = Math.max(0, Math.min(8, slot - MIN_BAR));
+  const barWidth =
+    width > 0 ? Math.max(MIN_BAR, (width - gap * (data.length - 1)) / data.length) : 0;
 
   return (
     <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>

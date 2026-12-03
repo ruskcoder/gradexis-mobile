@@ -7,6 +7,7 @@ import { Text } from '@/components/ui/text';
 import {
   CLASSLINK_LAUNCHPAD_BASE,
   classlinkCodeFromLink,
+  DISTRICTS_URLS,
   parseLoginMethods,
   PLATFORM_MAPPING,
   PLATFORMS,
@@ -426,16 +427,19 @@ export default function LoginScreen() {
 
   React.useEffect(() => {
     (async () => {
-      try {
-        setLoadingDistricts(true);
-        const response = await fetch('https://web.gradiate.app/districts.json');
-        if (!response.ok) throw new Error('Failed to fetch districts');
-        setDistricts(await response.json());
-      } catch (e) {
-        console.error('Error fetching districts:', e);
-      } finally {
-        setLoadingDistricts(false);
+      setLoadingDistricts(true);
+      // First source that answers wins; the rest are fallbacks.
+      for (const url of DISTRICTS_URLS) {
+        try {
+          const response = await fetch(url);
+          if (!response.ok) throw new Error(`Failed to fetch districts (${response.status})`);
+          setDistricts(await response.json());
+          break;
+        } catch (e) {
+          console.error(`Error fetching districts from ${url}:`, e);
+        }
       }
+      setLoadingDistricts(false);
     })();
   }, []);
 

@@ -448,39 +448,48 @@ export default function SettingsScreen() {
       <View className='px-4'>
         {/* Preferences */}
         <SettingsSection title='Preferences'>
-          <SettingsRow
-            icon={<Icon as={Bell} className='size-4 text-primary' />}
-            label='Notifications'
-            onPress={() => setNotificationsEnabled(!notificationsEnabled)}
-            right={
-              <View pointerEvents='none'>
-                <Switch checked={notificationsEnabled} onCheckedChange={setNotificationsEnabled} />
-              </View>
-            }
-          />
-          <SettingsRow
-            icon={<Icon as={ImageIcon} className='size-4 text-primary' />}
-            label='Grade in notification'
-            onPress={() => toggleGradeImage(!gradeImageNotifications)}
-            right={
-              <View pointerEvents='none'>
-                <Switch checked={gradeImageNotifications} onCheckedChange={toggleGradeImage} />
-              </View>
-            }
-          />
-          <SettingsRow
-            icon={<Icon as={BellRing} className='size-4 text-primary' />}
-            label={sendingTest ? 'Sending…' : 'Send test notification'}
-            onPress={sendTestNotification}
-          />
-          <SettingsRow
-            icon={<Icon as={History} className='size-4 text-primary' />}
-            label='Background check history'
-            onPress={showCheckHistory}
-          />
           {/* An array rather than `cond && <Row/>`: SettingsSection draws a
               separator before every child it maps, and a `false` child still
-              gets one, leaving a stray line on iOS. An empty array maps to nothing. */}
+              gets one, leaving a stray line on iOS. An empty array maps to nothing.
+              Notifications are native-only (no background tasks on web). */}
+          {Platform.OS !== 'web'
+            ? [
+                <SettingsRow
+                  key='notifications'
+                  icon={<Icon as={Bell} className='size-4 text-primary' />}
+                  label='Notifications'
+                  onPress={() => setNotificationsEnabled(!notificationsEnabled)}
+                  right={
+                    <View pointerEvents='none'>
+                      <Switch checked={notificationsEnabled} onCheckedChange={setNotificationsEnabled} />
+                    </View>
+                  }
+                />,
+                <SettingsRow
+                  key='grade-image'
+                  icon={<Icon as={ImageIcon} className='size-4 text-primary' />}
+                  label='Grade in notification'
+                  onPress={() => toggleGradeImage(!gradeImageNotifications)}
+                  right={
+                    <View pointerEvents='none'>
+                      <Switch checked={gradeImageNotifications} onCheckedChange={toggleGradeImage} />
+                    </View>
+                  }
+                />,
+                <SettingsRow
+                  key='test-notification'
+                  icon={<Icon as={BellRing} className='size-4 text-primary' />}
+                  label={sendingTest ? 'Sending…' : 'Send test notification'}
+                  onPress={sendTestNotification}
+                />,
+                <SettingsRow
+                  key='check-history'
+                  icon={<Icon as={History} className='size-4 text-primary' />}
+                  label='Background check history'
+                  onPress={showCheckHistory}
+                />,
+              ]
+            : []}
           {Platform.OS === 'android'
             ? [
                 <SettingsRow

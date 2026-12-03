@@ -29,12 +29,18 @@ export function useClassData(id?: string, name?: string, average?: string, term?
 
     const stored = getLatestGradesLoad(term)?.classes.find((c: any) => c.course === id);
     if (stored?.categories) {
+      const storedGroups =
+        stored.groups && typeof stored.groups === 'object' ? stored.groups : undefined;
       setClassData({
         course: id,
         name: stored.name ?? name ?? '',
         average: stored.average ?? average ?? 0,
         categories: stored.categories,
         scores: stored.scores ?? [],
+        // This path used to drop `groups` entirely, so the "What-If isn't
+        // available for a full semester" guard never fired for a cached class
+        // and What-If quietly ran on a semester roll-up.
+        groups: storedGroups && Object.keys(storedGroups).length > 1 ? storedGroups : undefined,
       });
       return;
     }

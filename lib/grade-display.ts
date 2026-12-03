@@ -1,5 +1,12 @@
 import type { NumberDisplay } from './app-settings';
 
+// Two decimals below 100 ("88.50"), one at 100+ ("100.0", "105.3") so grades
+// always fit in 4 digits. Rounds first so 99.996 becomes "100.0", not "100.00".
+export function formatDecimal(value: number): string {
+  const rounded = Number(value.toFixed(2));
+  return Math.abs(rounded) >= 100 ? value.toFixed(1) : rounded.toFixed(2);
+}
+
 export function formatGrade(
   grade: number | string | null | undefined,
   displayMode: NumberDisplay = 'decimal'
@@ -15,7 +22,7 @@ export function formatGrade(
 
   switch (displayMode) {
     case 'decimal':
-      return numeric.toPrecision(4);
+      return formatDecimal(numeric);
     case 'rounded':
       return Math.round(numeric).toString();
     case 'letter':
@@ -23,7 +30,7 @@ export function formatGrade(
     case 'letter+':
       return numericToLetterPlus(numeric);
     default:
-      return numeric.toPrecision(4);
+      return formatDecimal(numeric);
   }
 }
 

@@ -1,8 +1,9 @@
 import { diffGrades, getCurrentClasses, getMissingAssignments, mergeGradeChanges } from '@/lib/insights';
 import type { GradeChange } from '@/lib/store';
 import { useStore } from '@/lib/store';
+import { formatDecimal } from '@/lib/grade-display';
 
-const fmt = (n: number | null) => (n === null ? '···' : n.toFixed(2));
+const fmt = (n: number | null) => (n === null ? '···' : formatDecimal(n));
 
 /** One-line description of a change, e.g. "AP Bio · 91.20 → 89.80 · 1 new: Quiz 4". */
 export function describeGradeChange(change: GradeChange): string {

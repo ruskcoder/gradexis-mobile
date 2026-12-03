@@ -16,6 +16,13 @@ export interface LoginTitles {
   microsoft?: string;
 }
 
+// The district list lives on the splash site. The web app's copy is only a
+// fallback (and still serves older app builds that fetch it directly).
+export const DISTRICTS_URLS = [
+  'https://gradiate.app/districts.json',
+  'https://web.gradiate.app/districts.json',
+];
+
 export interface District {
   name: string;
   platform: string;
@@ -28,6 +35,10 @@ export interface District {
   // Optional custom section titles per sign-in method (e.g. Houston ISD:
   // credentials = "Parent Login", microsoft = "Student Login").
   loginTitles?: LoginTitles;
+  // Where the district is, e.g. "Texas" / ["Harris County", "Fort Bend County"].
+  // A county outside `state` carries its own abbreviation ("Philadelphia County, PA").
+  state?: string;
+  counties?: string[];
 }
 
 /** The sign-in methods a district's portal offers. */

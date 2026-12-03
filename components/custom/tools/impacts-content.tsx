@@ -85,9 +85,13 @@ export function ImpactsContent({
   const columnWidth = (windowWidth - 32 - 12) / 2;
 
   const gradeImpacts = React.useMemo(() => {
-    const originalAverage = parseFloat(String(classData.average)) || 0;
     const originalCategories = classData.categories || {};
     const originalScores = classData.scores || [];
+    // The baseline has to come from the SAME math as the "with this assignment
+    // removed" recompute below. Using the portal-reported average instead
+    // offset every single impact by a constant (portal average − locally
+    // computed average), which is often a few tenths.
+    const { average: baselineAverage } = recalculateGrades(originalCategories, originalScores);
 
     return originalScores.map((score: any, idx: number) => {
       const isExemptOrDropped = score.badges && (score.badges.includes('dropped') || score.badges.includes('exempt'));
@@ -99,7 +103,7 @@ export function ImpactsContent({
 
       const scoresWithoutThis = originalScores.filter((_: any, i: number) => i !== idx);
       const { average: newAverage } = recalculateGrades(originalCategories, scoresWithoutThis);
-      const impact = originalAverage - newAverage;
+      const impact = baselineAverage - newAverage;
 
       return { ...score, impactBadge: impact };
     });

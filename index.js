@@ -20,5 +20,7 @@
  */
 import './lib/grades-notifications-task';
 import './lib/push-subscribe';
+// Web only: routes Alert.alert to browser dialogs (no-op on native).
+import './lib/alert-polyfill';
 
 import 'expo-router/entry';
